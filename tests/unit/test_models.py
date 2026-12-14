@@ -29,6 +29,7 @@ def _line(**kw: Any) -> VoucherLine:
 
 def _voucher(**kw: Any) -> Voucher:
     base: dict[str, Any] = {
+        "client_id": "CLT001",
         "voucher_id": "V1",
         "source": SourceSystem.TALLY,
         "company_gstin": "27aapfu0939f1zv",
@@ -66,6 +67,15 @@ def test_gst_document_needs_lines() -> None:
         _voucher(lines=())
 
 
+def test_header_only_document_allowed_when_flagged() -> None:
+    """A condensed Day Book row has no GST split; it loads as a header-only document."""
+    assert _voucher(lines=(), has_line_detail=False).lines == ()
+
+
+def test_txn_key_separates_clients() -> None:
+    assert _voucher(client_id="CLT002").txn_key != _voucher().txn_key
+
+
 def test_payment_without_lines_is_fine() -> None:
     v = _voucher(voucher_type=VoucherType.PAYMENT, direction=Direction.NONE, lines=())
     assert v.lines == ()
@@ -100,12 +110,17 @@ def test_txn_key_stable_across_sources_and_formatting() -> None:
 
 def test_party_registration() -> None:
     p = Party(
-        party_id="V1", name="Mehta Traders", kind="VENDOR", gstin="29aagcb7383j1z4", state_code="29"
+        client_id="CLT001",
+        party_id="V1",
+        name="Mehta Traders",
+        kind="VENDOR",
+        gstin="29aagcb7383j1z4",
+        state_code="29",
     )
     assert p.gstin == "29AAGCB7383J1Z4"
     assert p.is_registered
     assert not Party(
-        party_id="V2", name="X", kind="VENDOR", gstin=" ", state_code="29"
+        client_id="CLT001", party_id="V2", name="X", kind="VENDOR", gstin=" ", state_code="29"
     ).is_registered
 
 

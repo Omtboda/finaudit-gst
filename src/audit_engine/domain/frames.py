@@ -21,6 +21,7 @@ from audit_engine.domain.models import Voucher, VoucherLine
 from audit_engine.domain.money import from_paise, to_paise
 
 VOUCHER_COLUMNS: Final[dict[str, str]] = {
+    "client_id": "string",
     "voucher_id": "string",
     "txn_key": "string",
     "source": "string",
@@ -39,9 +40,16 @@ VOUCHER_COLUMNS: Final[dict[str, str]] = {
     "place_of_supply": "string",
     "is_rcm": "bool",
     "is_reversal": "bool",
+    "is_cancelled": "bool",
+    "has_line_detail": "bool",
     "amount_paise": "int64",
     "taxable_total_paise": "int64",
     "tax_total_paise": "int64",
+    "payment_mode": "string",
+    "tds_section": "string",
+    "tds_amount_paise": "Int64",
+    "irn": "string",
+    "altered_at": "datetime64[ns]",
     "bank_account": "string",
     "original_invoice_no": "string",
     "original_invoice_date": "datetime64[ns]",
@@ -72,6 +80,7 @@ _LINE_MONEY = ("taxable_value", "cgst", "sgst", "igst", "cess")
 def voucher_to_rows(v: Voucher) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Flatten one voucher into a header row and its line rows."""
     header: dict[str, Any] = {
+        "client_id": v.client_id,
         "voucher_id": v.voucher_id,
         "txn_key": v.txn_key,
         "source": v.source.value,
@@ -90,9 +99,16 @@ def voucher_to_rows(v: Voucher) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         "place_of_supply": v.place_of_supply,
         "is_rcm": v.is_rcm,
         "is_reversal": v.is_reversal,
+        "is_cancelled": v.is_cancelled,
+        "has_line_detail": v.has_line_detail,
         "amount_paise": to_paise(v.amount),
         "taxable_total_paise": to_paise(v.taxable_total),
         "tax_total_paise": to_paise(v.tax_total),
+        "payment_mode": v.payment_mode.value if v.payment_mode else None,
+        "tds_section": v.tds_section,
+        "tds_amount_paise": None if v.tds_amount is None else to_paise(v.tds_amount),
+        "irn": v.irn,
+        "altered_at": v.altered_at,
         "bank_account": v.bank_account,
         "original_invoice_no": v.original_invoice_no,
         "original_invoice_date": v.original_invoice_date,
@@ -171,7 +187,10 @@ def frames_to_vouchers(headers: pd.DataFrame, lines: pd.DataFrame) -> Iterator[V
                     )
                 )
         posting_time = _opt(rec["posting_time"])
+        tds = _opt(rec["tds_amount_paise"])
+        altered = _opt(rec["altered_at"])
         yield Voucher(
+            client_id=rec["client_id"],
             voucher_id=rec["voucher_id"],
             source=rec["source"],
             company_gstin=rec["company_gstin"],
@@ -188,7 +207,14 @@ def frames_to_vouchers(headers: pd.DataFrame, lines: pd.DataFrame) -> Iterator[V
             place_of_supply=_opt(rec["place_of_supply"]),
             is_rcm=bool(rec["is_rcm"]),
             is_reversal=bool(rec["is_reversal"]),
+            is_cancelled=bool(rec["is_cancelled"]),
+            has_line_detail=bool(rec["has_line_detail"]),
             amount=from_paise(int(rec["amount_paise"])),
+            payment_mode=_opt(rec["payment_mode"]),
+            tds_section=_opt(rec["tds_section"]),
+            tds_amount=None if tds is None else from_paise(int(tds)),
+            irn=_opt(rec["irn"]),
+            altered_at=None if altered is None else pd.Timestamp(altered).to_pydatetime(),
             bank_account=_opt(rec["bank_account"]),
             original_invoice_no=_opt(rec["original_invoice_no"]),
             original_invoice_date=_opt_date(rec["original_invoice_date"]),

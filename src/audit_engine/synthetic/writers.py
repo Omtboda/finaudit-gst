@@ -4,7 +4,8 @@ Layout::
 
     <out>/
       canonical/   vouchers.parquet, voucher_lines.parquet, parties.parquet, employees.parquet
-      erp/         tally_daybook.csv, zoho_sales_invoices.csv, gstr2b/<MMYYYY>.json
+      erp/         tally_vouchers.xml, tally_daybook.csv, tally_ledger_masters.csv,
+                   employee_master.csv, zoho_sales_invoices.csv, gstr2b/<MMYYYY>.json
       ground_truth/labels.parquet, labels.csv   <- never fed to the engine
       manifest.json
 
@@ -24,26 +25,19 @@ from typing import Any
 
 import pandas as pd
 
-from audit_engine.domain.enums import Direction, VoucherType
+from audit_engine.domain.enums import VoucherType
 from audit_engine.domain.frames import vouchers_to_frames
 from audit_engine.domain.fy import return_period
 from audit_engine.domain.models import Voucher
 from audit_engine.domain.money import format_inr
-from audit_engine.domain.states import state_name
+from audit_engine.domain.states import STATE_ALPHA, state_name
 from audit_engine.synthetic.drafts import Draft, LineSpec, compute_lines
+from audit_engine.synthetic.erp_tally import (
+    write_ledger_masters,
+    write_tally_daybook,
+    write_tally_xml,
+)
 from audit_engine.synthetic.generator import SyntheticLedger
-
-_TALLY_TYPES = {
-    VoucherType.SALES_INVOICE: "Sales",
-    VoucherType.PURCHASE_INVOICE: "Purchase",
-    VoucherType.PAYMENT: "Payment",
-    VoucherType.ADVANCE_PAID: "Payment",
-    VoucherType.RECEIPT: "Receipt",
-    VoucherType.JOURNAL: "Journal",
-    VoucherType.CONTRA: "Contra",
-    VoucherType.CREDIT_NOTE: "Credit Note",
-    VoucherType.DEBIT_NOTE: "Debit Note",
-}
 
 
 def write_ledger(ledger: SyntheticLedger, out_dir: Path, *, seed: int = 0) -> dict[str, Path]:
@@ -69,10 +63,19 @@ def write_ledger(ledger: SyntheticLedger, out_dir: Path, *, seed: int = 0) -> di
     erp = out_dir / "erp"
     erp.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
-    paths["tally"] = write_tally_daybook(ledger.vouchers, erp / "tally_daybook.csv", rng)
+    name = ledger.client.name
+    paths["tally_xml"] = write_tally_xml(ledger.vouchers, erp / "tally_vouchers.xml", name)
+    paths["tally"] = write_tally_daybook(
+        ledger.vouchers, erp / "tally_daybook.csv", rng, name, "Plot 12, MIDC, India"
+    )
+    paths["tally_masters"] = write_ledger_masters(ledger.parties, erp / "tally_ledger_masters.csv")
+    employees = pd.DataFrame([e.model_dump(mode="json") for e in ledger.employees])
+    employees.to_csv(erp / "employee_master.csv", index=False)
     paths["zoho"] = write_zoho_sales(ledger.vouchers, erp / "zoho_sales_invoices.csv", rng)
     paths["gstr2b"] = write_gstr2b(ledger, erp / "gstr2b")
 
+    paths["client"] = out_dir / "client.json"
+    paths["client"].write_text(ledger.client.model_dump_json(indent=2), encoding="utf-8")
     paths["manifest"] = out_dir / "manifest.json"
     paths["manifest"].write_text(json.dumps(ledger.manifest, indent=2), encoding="utf-8")
     return paths
@@ -113,111 +116,10 @@ def labels_frame(ledger: SyntheticLedger) -> pd.DataFrame:
     )
 
 
-# ---------------------------------------------------------------------- Tally
-
-
-def _tally_amount(value: Decimal) -> str:
-    return "" if value == 0 else format_inr(abs(value), symbol=False)
-
-
-def _tax_ledgers(v: Voucher, side: str) -> list[tuple[str, Decimal]]:
-    out: list[tuple[str, Decimal]] = []
-    for line in v.lines:
-        rate = line.gst_rate
-        for name, amt in (("CGST", line.cgst), ("SGST", line.sgst), ("IGST", line.igst)):
-            if amt:
-                share = rate / 2 if name != "IGST" else rate
-                out.append((f"{side} {name} @ {share.normalize()}%", amt))
-    return out
-
-
-def tally_entries(v: Voucher) -> list[tuple[str, Decimal, Decimal]]:
-    """Ledger lines ``(ledger, debit, credit)`` for one voucher, Tally style.
-
-    Lines hitting the same ledger are merged, as Tally shows them.
-    """
-    merged: dict[str, list[Decimal]] = {}
-    for ledger, dr, cr in _raw_entries(v):
-        acc = merged.setdefault(ledger, [Decimal(0), Decimal(0)])
-        acc[0] += dr
-        acc[1] += cr
-    return [(name, dr, cr) for name, (dr, cr) in merged.items()]
-
-
-def _raw_entries(v: Voucher) -> list[tuple[str, Decimal, Decimal]]:  # noqa: PLR0911
-    party = v.party_name or "Unknown"
-    amount = abs(v.amount)
-    t = v.voucher_type
-    if t is VoucherType.PURCHASE_INVOICE:
-        rows = [(x.gl_account, x.taxable_value, Decimal(0)) for x in v.lines]
-        rows += [(n, a, Decimal(0)) for n, a in _tax_ledgers(v, "Input")]
-        if v.is_rcm:
-            rows += [
-                (f"RCM Payable {n.split(' ', 1)[1]}", Decimal(0), a)
-                for n, a in _tax_ledgers(v, "Input")
-            ]
-        return [(party, Decimal(0), amount), *rows]
-    if t is VoucherType.SALES_INVOICE:
-        rows = [(x.gl_account, Decimal(0), x.taxable_value) for x in v.lines]
-        rows += [(n, Decimal(0), a) for n, a in _tax_ledgers(v, "Output")]
-        return [(party, amount, Decimal(0)), *rows]
-    if t is VoucherType.CREDIT_NOTE:
-        rows = [(x.gl_account, x.taxable_value, Decimal(0)) for x in v.lines]
-        rows += [(n, a, Decimal(0)) for n, a in _tax_ledgers(v, "Output")]
-        return [(party, Decimal(0), amount), *rows]
-    if t is VoucherType.DEBIT_NOTE:
-        rows = [(x.gl_account, Decimal(0), x.taxable_value) for x in v.lines]
-        rows += [(n, Decimal(0), a) for n, a in _tax_ledgers(v, "Input")]
-        return [(party, amount, Decimal(0)), *rows]
-    if t in {VoucherType.PAYMENT, VoucherType.ADVANCE_PAID}:
-        return [(party, amount, Decimal(0)), ("HDFC Bank Current A/c", Decimal(0), amount)]
-    if t is VoucherType.RECEIPT:
-        return [("HDFC Bank Current A/c", amount, Decimal(0)), (party, Decimal(0), amount)]
-    if t is VoucherType.CONTRA:
-        return [("Cash in Hand", amount, Decimal(0)), ("HDFC Bank Current A/c", Decimal(0), amount)]
-    gl = v.lines[0].gl_account if v.lines else "Suspense"
-    if v.amount >= 0:
-        return [(gl, amount, Decimal(0)), ("Expenses Payable", Decimal(0), amount)]
-    return [("Expenses Payable", amount, Decimal(0)), (gl, Decimal(0), amount)]
-
-
-def write_tally_daybook(vouchers: list[Voucher], path: Path, rng: random.Random) -> Path:
-    """Tally Day Book export: first row of a voucher carries the header, the rest are blank."""
-    rows: list[dict[str, Any]] = []
-    for v in vouchers:
-        entries = tally_entries(v)
-        for i, (ledger, dr, cr) in enumerate(entries):
-            first = i == 0
-            name = ledger
-            if first and v.party_name and rng.random() < 0.05:
-                name = f" {ledger.upper()} "  # stray spaces and caps, as in real exports
-            rows.append(
-                {
-                    "Date": v.posting_date.strftime("%d-%b-%Y") if first else "",
-                    "Particulars": name,
-                    "Vch Type": _TALLY_TYPES.get(v.voucher_type, "Journal") if first else "",
-                    "Vch No.": v.voucher_no if first else "",
-                    "Debit": _tally_amount(dr),
-                    "Credit": _tally_amount(cr),
-                    "Supplier Invoice No": (v.invoice_no or "")
-                    if first and v.direction is Direction.INWARD
-                    else "",
-                    "Supplier Invoice Date": (
-                        v.invoice_date.strftime("%d-%b-%Y")
-                        if first and v.invoice_date and v.direction is Direction.INWARD
-                        else ""
-                    ),
-                    "GSTIN/UIN": (v.party_gstin or "") if first else "",
-                    "Narration": (v.narration or "") if first else "",
-                    "Entered By": (v.created_by or "") if first else "",
-                    "Altered By": (v.approved_by or "") if first else "",
-                }
-            )
-    pd.DataFrame(rows).to_csv(path, index=False)
-    return path
-
-
 # ---------------------------------------------------------------------- Zoho
+
+
+_ALPHA = {code: alpha for alpha, code in reversed(list(STATE_ALPHA.items()))}
 
 
 def _name_variant(name: str, rng: random.Random) -> str:
@@ -257,7 +159,9 @@ def write_zoho_sales(vouchers: list[Voucher], path: Path, rng: random.Random) ->
                     "Invoice Date": (v.invoice_date or v.posting_date).strftime(date_fmt),
                     "Customer Name": name,
                     "GST Identification Number (GSTIN)": gstin,
-                    "Place of Supply": state_name(v.place_of_supply or ""),
+                    "Place of Supply": _ALPHA.get(v.place_of_supply or "", "")
+                    if rng.random() < 0.8
+                    else state_name(v.place_of_supply or ""),
                     "HSN/SAC": line.hsn_sac,
                     "Item Total": f"{line.taxable_value:.2f}",
                     "Item Tax %": f"{line.gst_rate.normalize()}",
@@ -267,6 +171,7 @@ def write_zoho_sales(vouchers: list[Voucher], path: Path, rng: random.Random) ->
                     "Total": format_inr(v.amount) if rng.random() < 0.3 else f"{v.amount:.2f}",
                     "Account": line.gl_account,
                     "Created By": v.created_by,
+                    "IRN": v.irn or "",
                 }
             )
     pd.DataFrame(rows).to_csv(path, index=False)

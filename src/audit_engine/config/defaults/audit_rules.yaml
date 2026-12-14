@@ -1,10 +1,6 @@
-# Audit thresholds, approval limits and risk weights.
+# Audit thresholds, approval limits and risk weights, shared by all clients.
+# Client identity (GSTINs, state, turnover) lives in the client profile, not here.
 # Override any key in <config dir>/audit_rules.yaml; files are deep-merged.
-
-company:
-  gstin: "27AAACF1234M1ZQ"          # replaced per client; used for intra/inter-state logic
-  name: "Demo Manufacturing Pvt Ltd"
-  state_code: "27"
 
 approval_limits:                     # each role approves amounts below max_inr (exclusive)
   - role: EXECUTIVE
@@ -52,7 +48,7 @@ statistical:
 recurring:
   amount_tolerance_pct: 2.0
   monthly_gap_days: [25, 35]
-  quarterly_gap_days: [85, 95]
+  quarterly_gap_days: [80, 100]   # quarterly billing days wander more than monthly
   min_cycles: 3
   creep_threshold_pct: 7.5
   date_window_slack_days: 5
@@ -95,5 +91,63 @@ scoring:
     GRAPH_EMPLOYEE_VENDOR_LINK: 0.70
     GRAPH_APPROVAL_COLLUSION: 0.40
     ML_ISOLATION_FOREST: 0.20
+    ITC_2B_VALUE_MISMATCH: 0.25
+    TDS_NOT_DEDUCTED: 0.35
+    TDS_SHORT_DEDUCTED: 0.30
+    CASH_PAYMENT_OVER_LIMIT: 0.40
+    CASH_RECEIPT_OVER_LIMIT: 0.40
+    MSME_LATE_PAYMENT: 0.25
+    EINVOICE_MISSING_IRN: 0.40
+    BACKDATED_ALTERATION: 0.35
   # How much of a PARTY/GROUP flag is passed down to each of its vouchers.
   population_flag_passdown: 0.5
+
+compliance:
+  tds:                               # verify rates/thresholds against the current Finance Act
+    no_pan_rate_pct: 20              # s.206AA
+    sections:
+      - code: "194C"
+        description: "Payments to contractors"
+        gl_keywords: ["freight", "transport", "cartage", "repairs", "security", "canteen",
+                      "catering", "amc", "maintenance", "labour", "contract"]
+        rate_individual_pct: 1
+        rate_other_pct: 2
+        thresholds:
+          - {effective_from: 2017-04-01, single_inr: 30000, annual_inr: 100000}
+      - code: "194J_PROF"
+        description: "Fees for professional services"
+        gl_keywords: ["professional", "legal", "consult", "audit fee", "advocate"]
+        rate_individual_pct: 10
+        rate_other_pct: 10
+        thresholds:
+          - {effective_from: 2017-04-01, effective_to: 2025-03-31, annual_inr: 30000}
+          - {effective_from: 2025-04-01, annual_inr: 50000}
+      - code: "194J_TECH"
+        description: "Fees for technical services"
+        gl_keywords: ["it services", "technical"]
+        rate_individual_pct: 2
+        rate_other_pct: 2
+        thresholds:
+          - {effective_from: 2017-04-01, effective_to: 2025-03-31, annual_inr: 30000}
+          - {effective_from: 2025-04-01, annual_inr: 50000}
+      - code: "194I_BUILDING"
+        description: "Rent of land or building"
+        gl_keywords: ["rent"]
+        rate_individual_pct: 10
+        rate_other_pct: 10
+        thresholds:
+          - {effective_from: 2017-04-01, effective_to: 2025-03-31, annual_inr: 240000}
+          - {effective_from: 2025-04-01, monthly_inr: 50000}
+  cash:
+    expense_limit_per_day_inr: 10000      # s.40A(3), per person per day
+    transporter_limit_per_day_inr: 35000
+    transporter_gl_keywords: ["freight", "transport", "cartage"]
+    receipt_limit_inr: 200000             # s.269ST, per person per day
+  msme:
+    payment_days: 45                      # s.43B(h) with MSMED Act s.15
+  einvoice:
+    turnover_thresholds_inr:
+      - {effective_from: 2020-10-01, effective_to: 2023-07-31, value: 50000000000}
+      - {effective_from: 2023-08-01, value: 50000000}
+  edit_log:
+    max_days_after_posting: 30

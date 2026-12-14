@@ -9,7 +9,8 @@ from audit_engine.config.loader import deep_merge
 
 
 def test_defaults_load(config: AppConfig) -> None:
-    assert config.audit.company.state_code == "27"
+    assert config.audit.compliance.msme.payment_days == 45
+    assert config.audit.required_role(Decimal(49_999)) == "EXECUTIVE"
     assert set(config.erp.profiles) >= {"tally_daybook", "zoho_books_invoices", "gstr2b_json"}
 
 
@@ -69,7 +70,7 @@ def test_env_var_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     [
         ("audit_rules.yaml", "scoring:\n  weights:\n    DUP_EXACT: 1.5\n", "weights"),
         ("audit_rules.yaml", "duplicates:\n  typo_key: 1\n", "typo_key"),
-        ("audit_rules.yaml", "company:\n  state_code: '29'\n", "state_code"),
+        ("audit_rules.yaml", "company:\n  state_code: '29'\n", "company"),
         (
             "gst_rules.yaml",
             "rate_schedules:\n  - {name: a, effective_from: 2020-01-01, standard_rates: [5]}\n"

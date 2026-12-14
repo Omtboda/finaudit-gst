@@ -13,9 +13,10 @@ import pytest
 from audit_engine.config import AppConfig
 from audit_engine.domain.enums import Direction, SupplyType, VoucherType
 from audit_engine.domain.gstin import validate_gstin
+from audit_engine.ingestion.adapters import tally_daybook
 from audit_engine.synthetic import SyntheticLedger, generate_ledger, write_ledger
 from audit_engine.synthetic.drafts import EXPECTED_RULES, LabelKind
-from audit_engine.synthetic.writers import tally_entries
+from audit_engine.synthetic.erp_tally import tally_entries
 
 
 @pytest.fixture(scope="module")
@@ -180,8 +181,10 @@ def test_writers(ledger: SyntheticLedger, tmp_path: Path) -> None:
     labels = pd.read_csv(tmp_path / "ground_truth" / "labels.csv")
     assert set(labels["label"]) == {"ANOMALY", "LEGIT_EDGE"}
 
-    tally = pd.read_csv(paths["tally"], dtype=str)
-    assert tally["Vch No."].dropna().nunique() == len(ledger.vouchers)
+    daybook = tally_daybook.load(paths["tally"], ledger.client)
+    assert not daybook.quarantine
+    assert len(daybook.vouchers) == len(ledger.vouchers)
+    assert (tmp_path / "client.json").exists()
 
     zoho = pd.read_csv(paths["zoho"], dtype=str)
     assert len(zoho) == sum(

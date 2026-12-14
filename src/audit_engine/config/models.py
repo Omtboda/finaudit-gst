@@ -10,7 +10,6 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from audit_engine.domain.enums import SourceSystem, VoucherType
-from audit_engine.domain.gstin import validate_gstin
 
 Weekday = Literal["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]
 
@@ -29,23 +28,6 @@ class _Effective(_Cfg):
 
 
 # ---------------------------------------------------------------- audit_rules.yaml
-
-
-class CompanyConfig(_Cfg):
-    """The audited entity."""
-
-    gstin: str
-    name: str
-    state_code: str = Field(pattern=r"^\d{2}$")
-
-    @model_validator(mode="after")
-    def _gstin_matches_state(self) -> Self:
-        check = validate_gstin(self.gstin)
-        if not check.is_valid:
-            raise ValueError(f"company GSTIN invalid: {', '.join(check.errors)}")
-        if check.state_code != self.state_code:
-            raise ValueError("company.state_code must match the GSTIN state code")
-        return self
 
 
 class ApprovalLimit(_Cfg):
@@ -149,10 +131,95 @@ class ScoringConfig(_Cfg):
         return value
 
 
+class TdsThreshold(_Effective):
+    """When deduction becomes due for one section."""
+
+    single_inr: Decimal | None = None
+    annual_inr: Decimal | None = None
+    monthly_inr: Decimal | None = None
+
+
+class TdsSection(_Cfg):
+    """One TDS section and how to recognise expenses that fall under it."""
+
+    code: str
+    description: str
+    gl_keywords: tuple[str, ...]
+    rate_individual_pct: Decimal
+    rate_other_pct: Decimal
+    thresholds: tuple[TdsThreshold, ...]
+
+    def threshold_on(self, d: date) -> TdsThreshold | None:
+        """Threshold rule in force on ``d``."""
+        return next((t for t in self.thresholds if t.covers(d)), None)
+
+    def matches(self, gl_account: str) -> bool:
+        """True when a GL name contains one of this section's keywords."""
+        name = gl_account.lower()
+        return any(k in name for k in self.gl_keywords)
+
+
+class TdsConfig(_Cfg):
+    """TDS rules."""
+
+    no_pan_rate_pct: Decimal
+    sections: tuple[TdsSection, ...]
+
+    def section_for(self, gl_account: str) -> TdsSection | None:
+        """First section whose keywords match the GL account."""
+        return next((s for s in self.sections if s.matches(gl_account)), None)
+
+
+class CashConfig(_Cfg):
+    """Cash transaction limits."""
+
+    expense_limit_per_day_inr: Decimal
+    transporter_limit_per_day_inr: Decimal
+    transporter_gl_keywords: tuple[str, ...] = ()
+    receipt_limit_inr: Decimal
+
+
+class MsmeConfig(_Cfg):
+    """MSME payment terms."""
+
+    payment_days: int = Field(gt=0)
+
+
+class DatedAmount(_Effective):
+    """A rupee amount with an effective window."""
+
+    value: Decimal
+
+
+class EinvoiceConfig(_Cfg):
+    """E-invoicing applicability."""
+
+    turnover_thresholds_inr: tuple[DatedAmount, ...]
+
+    def threshold_on(self, d: date) -> Decimal | None:
+        """Turnover above which e-invoicing applies on ``d``."""
+        return next((t.value for t in self.turnover_thresholds_inr if t.covers(d)), None)
+
+
+class EditLogConfig(_Cfg):
+    """Audit-trail checks."""
+
+    max_days_after_posting: int = Field(ge=0)
+
+
+class ComplianceConfig(_Cfg):
+    """Statutory compliance checks beyond GST."""
+
+    tds: TdsConfig
+    cash: CashConfig
+    msme: MsmeConfig
+    einvoice: EinvoiceConfig
+    edit_log: EditLogConfig
+
+
 class AuditRules(_Cfg):
     """Root of ``audit_rules.yaml``."""
 
-    company: CompanyConfig
     approval_limits: tuple[ApprovalLimit, ...]
     working_calendar: WorkingCalendar
     duplicates: DuplicateConfig
@@ -162,6 +229,7 @@ class AuditRules(_Cfg):
     recurring: RecurringConfig
     gst_math: GstMathConfig
     scoring: ScoringConfig
+    compliance: ComplianceConfig
 
     @field_validator("approval_limits")
     @classmethod
