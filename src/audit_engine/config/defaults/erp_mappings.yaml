@@ -1,0 +1,64 @@
+# Column presets for source adapters. Each canonical field lists header aliases,
+# matched case- and whitespace-insensitively. Adapters (Phase 2) add the logic that a
+# column rename cannot express, such as folding Tally's double-entry lines.
+
+profiles:
+  tally_daybook:
+    source: TALLY
+    layout: double_entry               # one voucher = several ledger lines
+    date_formats: ["%d-%b-%Y", "%d-%b-%y", "%d/%m/%Y"]
+    columns:
+      posting_date: ["Date"]
+      voucher_type: ["Vch Type", "Voucher Type"]
+      voucher_no: ["Vch No.", "Voucher No", "Vch No"]
+      ledger: ["Particulars", "Ledger"]
+      debit: ["Debit", "Debit Amount", "Dr"]
+      credit: ["Credit", "Credit Amount", "Cr"]
+      invoice_no: ["Supplier Invoice No", "Reference No", "Ref No"]
+      invoice_date: ["Supplier Invoice Date", "Reference Date"]
+      party_gstin: ["GSTIN/UIN", "Party GSTIN"]
+      narration: ["Narration"]
+      created_by: ["Entered By", "Created By"]
+      approved_by: ["Altered By", "Approved By"]
+    voucher_type_map:
+      Sales: SALES_INVOICE
+      Purchase: PURCHASE_INVOICE
+      Payment: PAYMENT
+      Receipt: RECEIPT
+      Journal: JOURNAL
+      Contra: CONTRA
+      "Credit Note": CREDIT_NOTE
+      "Debit Note": DEBIT_NOTE
+    tax_ledger_patterns:
+      cgst: ["(?i)cgst", "(?i)central tax"]
+      sgst: ["(?i)sgst", "(?i)utgst", "(?i)state tax"]
+      igst: ["(?i)igst", "(?i)integrated tax"]
+      cess: ["(?i)cess"]
+
+  zoho_books_invoices:
+    source: ZOHO
+    layout: line_items                 # one row per invoice line
+    date_formats: ["%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"]
+    columns:
+      invoice_no: ["Invoice Number", "Bill Number"]
+      invoice_date: ["Invoice Date", "Bill Date"]
+      party_name: ["Customer Name", "Vendor Name"]
+      party_gstin: ["GST Identification Number (GSTIN)", "GSTIN"]
+      place_of_supply: ["Place of Supply"]
+      hsn_sac: ["HSN/SAC"]
+      taxable_value: ["Item Total", "Taxable Amount"]
+      gst_rate: ["Item Tax %", "Tax Rate"]
+      cgst: ["CGST"]
+      sgst: ["SGST"]
+      igst: ["IGST"]
+      cess: ["CESS"]
+      amount: ["Total", "Invoice Total"]
+      gl_account: ["Account"]
+      is_rcm: ["Is Reverse Charge Applied", "Reverse Charge"]
+      created_by: ["Created By"]
+
+  gstr2b_json:
+    source: GSTR2B
+    layout: portal_json                # docdata.b2b[].inv[].items[]
+    date_formats: ["%d-%m-%Y"]
+    columns: {}

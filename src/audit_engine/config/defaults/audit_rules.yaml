@@ -1,0 +1,99 @@
+# Audit thresholds, approval limits and risk weights.
+# Override any key in <config dir>/audit_rules.yaml; files are deep-merged.
+
+company:
+  gstin: "27AAACF1234M1ZQ"          # replaced per client; used for intra/inter-state logic
+  name: "Demo Manufacturing Pvt Ltd"
+  state_code: "27"
+
+approval_limits:                     # each role approves amounts below max_inr (exclusive)
+  - role: EXECUTIVE
+    max_inr: 50000
+  - role: MANAGER
+    max_inr: 200000
+  - role: DIRECTOR
+    max_inr: 1000000
+  - role: BOARD
+    max_inr: null                    # no upper limit
+
+working_calendar:
+  weekly_offs: [SUNDAY]
+  business_hours: {start: "09:00", end: "20:00"}
+  holiday_sets: [national]           # files under reference/holidays/
+  state_holidays: true               # also load holidays for company.state_code when present
+
+duplicates:
+  fuzzy_window_days: 7
+  invoice_similarity_min: 85         # rapidfuzz ratio 0-100
+  amount_tolerance_inr: 1.00
+
+threshold_splitting:
+  band_below_limit_pct: 5.0          # 47,500-49,999 for a 50,000 limit
+  window_days: 15
+  min_invoices: 3
+
+round_numbers:
+  multiples_inr: [1000, 10000]
+  min_invoices: 10
+  ratio_threshold: 0.40
+
+statistical:
+  min_n_first_digit: 300
+  min_n_first_two: 1000
+  min_n_last_two: 500
+  rsf_threshold: 5.0
+  rsf_min_invoices: 5
+  modified_z_threshold: 3.5
+  mad_bands:                         # Nigrini first-digit conformity bands
+    close: 0.006
+    acceptable: 0.012
+    marginal: 0.015
+
+recurring:
+  amount_tolerance_pct: 2.0
+  monthly_gap_days: [25, 35]
+  quarterly_gap_days: [85, 95]
+  min_cycles: 3
+  creep_threshold_pct: 7.5
+  date_window_slack_days: 5
+  allow_annual_escalation_month: 4   # April re-baselines without a creep flag
+
+gst_math:
+  tolerance_per_line_inr: 1.00
+
+scoring:
+  alert_threshold: 50
+  # Probability-like weights in [0, 1]. Within a family the max applies; families
+  # combine with noisy-OR: score = 100 * (1 - prod(1 - w)).
+  weights:
+    DUP_EXACT: 0.60
+    DUP_FUZZY: 0.45
+    SSD_SAME_VENDOR_DIFF_INVOICE: 0.35
+    SSD_DIFF_VENDOR_SAME_BANK: 0.60
+    THRESHOLD_SPLIT: 0.45
+    ROUND_NUMBER_VENDOR: 0.15
+    SOD_SAME_MAKER_APPROVER: 0.40
+    APPROVAL_LIMIT_BREACH: 0.45
+    OFF_HOURS_POSTING: 0.10
+    HOLIDAY_POSTING: 0.15
+    VOUCHER_GAP: 0.20
+    BACKDATED_SEQUENCE: 0.35
+    GST_SPLIT_MISMATCH: 0.40
+    GST_RATE_NOT_IN_SLAB: 0.35
+    GST_TAX_AMOUNT_MISMATCH: 0.30
+    GSTIN_INVALID: 0.35
+    ITC_NOT_IN_2B: 0.30
+    ITC_180_DAY_UNPAID: 0.25
+    BENFORD_FIRST_DIGIT: 0.10
+    BENFORD_FIRST_TWO: 0.10
+    LAST_TWO_DIGITS: 0.10
+    RSF_OUTLIER: 0.25
+    MODIFIED_Z_OUTLIER: 0.20
+    REC_DOUBLE_BILLING: 0.55
+    REC_AMOUNT_CREEP: 0.35
+    REC_DATE_DRIFT: 0.20
+    GRAPH_EMPLOYEE_VENDOR_LINK: 0.70
+    GRAPH_APPROVAL_COLLUSION: 0.40
+    ML_ISOLATION_FOREST: 0.20
+  # How much of a PARTY/GROUP flag is passed down to each of its vouchers.
+  population_flag_passdown: 0.5

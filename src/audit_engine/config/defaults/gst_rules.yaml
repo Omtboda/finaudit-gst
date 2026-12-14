@@ -1,0 +1,78 @@
+# GST rules with effective dates. Verify against current notifications before filing.
+# GST 2.0 (56th GST Council) took effect 22-Sep-2025: main slabs 5% / 18%, 40% for
+# luxury and sin goods; 12% and 28% largely removed. 28% and compensation cess remain
+# only for tobacco-type goods until cess liabilities are cleared.
+
+rate_schedules:
+  - name: "GST 1.0"
+    effective_from: 2017-07-01
+    effective_to: 2025-09-21
+    standard_rates: [0, 5, 12, 18, 28]
+    special_rates: [0.1, 0.25, 1, 1.5, 3, 6, 7.5]
+  - name: "GST 2.0"
+    effective_from: 2025-09-22
+    effective_to: null
+    standard_rates: [0, 5, 18, 40]
+    special_rates: [0.1, 0.25, 1.5, 3, 28]
+
+thresholds:
+  b2cl_invoice_value_inr:            # unregistered inter-state invoice above this is B2CL
+    - {effective_from: 2017-07-01, effective_to: 2024-07-31, value: 250000}
+    - {effective_from: 2024-08-01, effective_to: null, value: 100000}
+
+itc:
+  payment_days_limit: 180            # Rule 37: reverse ITC if vendor unpaid after 180 days
+  claim_deadline: {month: 11, day: 30}   # s.16(4): 30 Nov after end of the FY
+
+# Section 9(3) reverse-charge services (non-exhaustive; matched on SAC or GL keywords).
+rcm_categories:
+  - code: GTA
+    description: "Goods transport agency services"
+    sac_prefixes: ["9965", "9967"]
+    gl_keywords: ["freight", "transport", "cartage"]
+  - code: LEGAL
+    description: "Legal services by an advocate or firm of advocates"
+    sac_prefixes: ["9982"]
+    gl_keywords: ["legal", "advocate"]
+  - code: SECURITY
+    description: "Security services by a non-body-corporate supplier"
+    sac_prefixes: ["998525"]
+    gl_keywords: ["security"]
+  - code: DIRECTOR
+    description: "Services by a director to the company"
+    sac_prefixes: []
+    gl_keywords: ["director sitting fee", "director remuneration"]
+  - code: RENT_UNREGISTERED
+    description: "Renting of commercial property by an unregistered person (from 10-Oct-2024)"
+    sac_prefixes: ["997212"]
+    gl_keywords: ["rent"]
+    effective_from: 2024-10-10
+    requires_unregistered_supplier: true
+  - code: SPONSORSHIP
+    description: "Sponsorship services"
+    sac_prefixes: ["998397"]
+    gl_keywords: ["sponsorship"]
+
+# Section 17(5) blocked credits (non-exhaustive).
+blocked_itc_categories:
+  - code: FOOD_BEVERAGES
+    gl_keywords: ["food", "canteen", "refreshment", "catering", "beverage"]
+    hsn_prefixes: ["9963"]
+  - code: MOTOR_VEHICLES
+    gl_keywords: ["motor car", "vehicle purchase"]
+    hsn_prefixes: ["8703"]
+  - code: CLUB_MEMBERSHIP
+    gl_keywords: ["club", "membership", "fitness"]
+    hsn_prefixes: []
+  - code: HEALTH_BEAUTY
+    gl_keywords: ["beauty", "cosmetic", "health insurance", "life insurance"]
+    hsn_prefixes: []
+  - code: EMPLOYEE_TRAVEL_LEAVE
+    gl_keywords: ["leave travel", "vacation"]
+    hsn_prefixes: []
+  - code: PERSONAL_CONSUMPTION
+    gl_keywords: ["personal", "gift"]
+    hsn_prefixes: []
+  - code: WORKS_CONTRACT_IMMOVABLE
+    gl_keywords: ["building construction", "civil works"]
+    hsn_prefixes: ["9954"]

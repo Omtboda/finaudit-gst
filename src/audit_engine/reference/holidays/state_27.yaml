@@ -1,0 +1,5 @@
+# Maharashtra. Add movable state holidays under `dated` per year.
+name: state_27
+fixed:
+  - {month: 5, day: 1, name: "Maharashtra Day"}
+dated: []

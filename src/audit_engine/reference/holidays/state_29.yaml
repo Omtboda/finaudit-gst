@@ -1,0 +1,5 @@
+# Karnataka. Add movable state holidays under `dated` per year.
+name: state_29
+fixed:
+  - {month: 11, day: 1, name: "Kannada Rajyotsava"}
+dated: []
