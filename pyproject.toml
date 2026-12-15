@@ -12,10 +12,14 @@ dependencies = [
     "pyarrow>=15",
     "faker>=25",
     "typer>=0.12",
+    "scipy>=1.12",
+    "rapidfuzz>=3.6",
+    "openpyxl>=3.1",
+    "typing-extensions>=4.6",
 ]
 
 [project.optional-dependencies]
-ml = ["scikit-learn>=1.4", "networkx>=3.2", "scipy>=1.12", "rapidfuzz>=3.6"]
+ml = ["scikit-learn>=1.4", "networkx>=3.2"]
 
 [project.scripts]
 audit-engine = "audit_engine.cli:app"
@@ -59,7 +63,7 @@ plugins = ["pydantic.mypy"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["faker.*", "pyarrow.*"]
+module = ["faker.*", "pyarrow.*", "scipy.*", "openpyxl.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

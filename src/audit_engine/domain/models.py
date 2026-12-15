@@ -11,7 +11,7 @@ those problems must still load. Rows that cannot be parsed at all go to quaranti
 from __future__ import annotations
 
 import hashlib
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Annotated, Self
 
@@ -29,6 +29,7 @@ from audit_engine.domain.enums import (
     Direction,
     ItcCategory,
     PartyKind,
+    PaymentMode,
     SourceSystem,
     SupplyType,
     VoucherType,
@@ -60,9 +61,43 @@ class _Model(BaseModel):
     )
 
 
+ClientId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")]
+"""Tenant key. Every record carries one; data for different clients is never mixed."""
+
+
+class Client(_Model):
+    """An audit client of the CA firm (one legal entity, one or more GSTINs)."""
+
+    client_id: ClientId
+    name: str = Field(min_length=1)
+    gstins: tuple[str, ...] = Field(min_length=1)
+    state_code: str = Field(pattern=r"^\d{2}$")
+    aggregate_turnover_inr: Decimal | None = Field(
+        default=None, ge=0, description="Previous-FY turnover; decides e-invoicing"
+    )
+    tan: OptStr = None
+
+    @field_validator("gstins")
+    @classmethod
+    def _valid_gstins(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        out = []
+        for raw in value:
+            check = validate_gstin(raw)
+            if not check.is_valid:
+                raise ValueError(f"client GSTIN {raw!r} invalid: {', '.join(check.errors)}")
+            out.append(check.normalized)
+        return tuple(out)
+
+    @property
+    def primary_gstin(self) -> str:
+        """First GSTIN, used when a document does not say which registration it belongs to."""
+        return self.gstins[0]
+
+
 class Party(_Model):
     """A customer or vendor master record."""
 
+    client_id: ClientId
     party_id: str = Field(min_length=1)
     name: str = Field(min_length=1)
     kind: PartyKind
@@ -74,6 +109,9 @@ class Party(_Model):
     phone: OptStr = None
     address: OptStr = None
     email: OptStr = None
+    is_msme: bool = False
+    msme_category: OptStr = Field(default=None, description="MICRO, SMALL or MEDIUM")
+    udyam_no: OptStr = None
 
     @field_validator("gstin", "pan", "ifsc")
     @classmethod
@@ -90,6 +128,7 @@ class Party(_Model):
 class Employee(_Model):
     """An employee, used for segregation-of-duties and ghost-vendor checks."""
 
+    client_id: ClientId
     employee_id: str = Field(min_length=1)
     name: str = Field(min_length=1)
     department: str
@@ -131,8 +170,13 @@ class VoucherLine(_Model):
 
 
 class Voucher(_Model):
-    """A canonical voucher header with its lines."""
+    """A canonical voucher header with its lines.
 
+    Optional fields left as ``None`` mean "the source did not say", which is different
+    from a known zero; detectors that need a field skip themselves when it is absent.
+    """
+
+    client_id: ClientId
     voucher_id: str = Field(min_length=1)
     source: SourceSystem
     company_gstin: str
@@ -149,7 +193,16 @@ class Voucher(_Model):
     place_of_supply: str | None = None
     is_rcm: bool = False
     is_reversal: bool = False
+    is_cancelled: bool = False
+    has_line_detail: bool = Field(
+        default=True, description="False for summary exports (e.g. condensed Day Book)"
+    )
     amount: Money
+    payment_mode: PaymentMode | None = None
+    tds_section: OptStr = None
+    tds_amount: Money | None = None
+    irn: OptStr = None
+    altered_at: datetime | None = None
     bank_account: OptStr = None
     original_invoice_no: OptStr = None
     original_invoice_date: date | None = None
@@ -181,7 +234,7 @@ class Voucher(_Model):
             VoucherType.CREDIT_NOTE,
             VoucherType.DEBIT_NOTE,
         }
-        if gst_doc and not self.lines:
+        if gst_doc and self.has_line_detail and not self.lines:
             raise ValueError(f"{self.voucher_type} needs at least one line")
         if gst_doc and self.direction is Direction.NONE:
             raise ValueError(f"{self.voucher_type} needs a direction")
@@ -210,6 +263,7 @@ class Voucher(_Model):
     def txn_key(self) -> str:
         """Stable identity across re-uploads; see :func:`make_txn_key`."""
         return make_txn_key(
+            client_id=self.client_id,
             company_gstin=self.company_gstin,
             voucher_type=self.voucher_type,
             voucher_no=self.voucher_no,
@@ -219,7 +273,7 @@ class Voucher(_Model):
 
 
 def make_txn_key(
-    *, company_gstin: str, voucher_type: str, voucher_no: str, fy: str, party: str
+    *, client_id: str, company_gstin: str, voucher_type: str, voucher_no: str, fy: str, party: str
 ) -> str:
     """Hash that identifies the same voucher across uploads.
 
@@ -228,6 +282,7 @@ def make_txn_key(
     on purpose: the same invoice loaded from Tally and from a GSTR-2B file should match.
     """
     parts = [
+        client_id,
         normalize_gstin(company_gstin),
         str(voucher_type),
         voucher_no.strip().upper(),

@@ -7,7 +7,7 @@ times; doing that on frozen Pydantic models would mean rebuilding them constantl
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from enum import StrEnum
 from typing import Literal
@@ -16,6 +16,7 @@ from audit_engine.domain.enums import (
     Direction,
     FlagTarget,
     ItcCategory,
+    PaymentMode,
     SourceSystem,
     SupplyType,
     VoucherType,
@@ -87,6 +88,11 @@ class Draft:
     created_by: str | None = None
     approved_by: str | None = None
     narration: str | None = None
+    payment_mode: PaymentMode | None = None
+    tds_section: str | None = None
+    tds_paise: int | None = None
+    irn: str | None = None
+    altered_at: datetime | None = None
     voucher_no: str = ""
     link_id: str | None = None
     deleted: bool = False
@@ -149,7 +155,7 @@ def draft_amount(draft: Draft, company_state: str) -> int:
     return sum(x.total for x in lines)
 
 
-def to_voucher(draft: Draft, company_gstin: str, company_state: str) -> Voucher:
+def to_voucher(draft: Draft, client_id: str, company_gstin: str, company_state: str) -> Voucher:
     """Freeze a draft into a validated :class:`Voucher`."""
     lines = tuple(
         VoucherLine(
@@ -168,6 +174,7 @@ def to_voucher(draft: Draft, company_gstin: str, company_state: str) -> Voucher:
         for i, c in enumerate(compute_lines(draft, company_state), start=1)
     )
     return Voucher(
+        client_id=client_id,
         voucher_id=draft.voucher_id,
         source=SourceSystem.SYNTHETIC,
         company_gstin=company_gstin,
@@ -185,6 +192,11 @@ def to_voucher(draft: Draft, company_gstin: str, company_state: str) -> Voucher:
         is_rcm=draft.is_rcm,
         is_reversal=draft.is_reversal,
         amount=from_paise(draft_amount(draft, company_state)),
+        payment_mode=draft.payment_mode,
+        tds_section=draft.tds_section,
+        tds_amount=None if draft.tds_paise is None else from_paise(draft.tds_paise),
+        irn=draft.irn,
+        altered_at=draft.altered_at,
         bank_account=draft.bank_account,
         original_invoice_no=draft.original_invoice_no,
         original_invoice_date=draft.original_invoice_date,
@@ -228,6 +240,13 @@ EXPECTED_RULES: dict[str, tuple[str, ...]] = {
     "REC_DOUBLE_BILLING": ("REC_DOUBLE_BILLING", "DUP_FUZZY"),
     "MISSING_IN_2B": ("ITC_NOT_IN_2B",),
     "ITC_180_UNPAID": ("ITC_180_DAY_UNPAID",),
+    "TDS_NOT_DEDUCTED": ("TDS_NOT_DEDUCTED",),
+    "TDS_SHORT_DEDUCTED": ("TDS_SHORT_DEDUCTED",),
+    "CASH_PAYMENT_OVER_LIMIT": ("CASH_PAYMENT_OVER_LIMIT",),
+    "CASH_RECEIPT_OVER_LIMIT": ("CASH_RECEIPT_OVER_LIMIT",),
+    "MSME_LATE_PAYMENT": ("MSME_LATE_PAYMENT",),
+    "EINVOICE_MISSING_IRN": ("EINVOICE_MISSING_IRN",),
+    "BACKDATED_ALTERATION": ("BACKDATED_ALTERATION",),
 }
 
 

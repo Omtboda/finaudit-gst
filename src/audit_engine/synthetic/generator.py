@@ -30,10 +30,10 @@ from audit_engine.domain.enums import (
     VoucherType,
 )
 from audit_engine.domain.fy import fy_short
-from audit_engine.domain.models import Employee, Party, Voucher
+from audit_engine.domain.models import Client, Employee, Party, Voucher
 from audit_engine.domain.states import FOREIGN_POS
 from audit_engine.reference import load_holidays
-from audit_engine.synthetic import anomalies
+from audit_engine.synthetic import anomalies, compliance
 from audit_engine.synthetic.catalog import (
     PURCHASE_ITEMS,
     RECURRING_TEMPLATES,
@@ -102,6 +102,7 @@ class RecurringSeries:
 class SyntheticLedger:
     """Generator output: the ledger plus separate ground truth."""
 
+    client: Client
     company_gstin: str
     company_state: str
     vouchers: list[Voucher]
@@ -148,6 +149,7 @@ class LedgerGenerator:
     def __init__(
         self,
         config: AppConfig,
+        client: Client,
         *,
         seed: int = 42,
         scale: float = 1.0,
@@ -163,9 +165,10 @@ class LedgerGenerator:
         self.np = np.random.default_rng(seed)
         self.fake = Faker("en_IN")
         self.fake.seed_instance(seed)
-        company = config.audit.company
-        self.company_gstin, self.company_state = company.gstin, company.state_code
-        self.company_bank = "50200012345678"
+        self.client = client
+        self.client_id = client.client_id
+        self.company_gstin, self.company_state = client.primary_gstin, client.state_code
+        self.company_bank = f"502000{seed % 10**8:08d}"
         cal = config.audit.working_calendar
         self.holidays = load_holidays(
             cal.holiday_sets,
@@ -173,7 +176,7 @@ class LedgerGenerator:
             self.company_state if cal.state_holidays else None,
         )
         self.calendar = Calendar(start, end, self.holidays, {3: 1.6, 4: 0.8})
-        self.factory = MasterFactory(self.rng, self.fake, self.company_state)
+        self.factory = MasterFactory(self.rng, self.fake, self.company_state, self.client_id)
         self.masters = Masters()
         self.drafts: dict[str, Draft] = {}
         self.labels: list[Label] = []
@@ -348,6 +351,7 @@ class LedgerGenerator:
     def _employee(self, emp_id: str, role: str, dept: str, limit: Decimal | None) -> Employee:
         name = self.fake.name()
         return Employee(
+            client_id=self.client_id,
             employee_id=emp_id,
             name=name,
             department=dept,
@@ -508,6 +512,12 @@ class LedgerGenerator:
                 self._settle(inv)
 
     def _settle(self, inv: Draft) -> None:
+        if compliance.is_msme(self, inv.party_id):
+            msme_days = self.cfg.audit.compliance.msme.payment_days
+            pay_date = inv.doc_date + timedelta(self.rng.randint(7, msme_days - 6))
+            if pay_date <= self.end - timedelta(5):
+                self.payment(inv, pay_date)
+            return  # an unpaid MSME bill near close is still within terms
         pay_date = inv.posting_date + timedelta(self.rng.randint(10, 75))
         recent = (self.end - inv.posting_date).days < 150
         if pay_date <= self.end and not (recent and self.rng.random() < 0.3):
@@ -679,7 +689,9 @@ class LedgerGenerator:
         big = [
             p
             for p in purchases
-            if self.amount(p) > 200_000_00 and self.payment_for.get(p.voucher_id)
+            if self.amount(p) > 200_000_00
+            and self.payment_for.get(p.voucher_id)
+            and not compliance.is_msme(self, p.party_id)
         ]
         for inv in rng.sample(big, min(len(big), self.n(120))):
             for pid in self.payment_for.pop(inv.voucher_id):
@@ -740,9 +752,30 @@ class LedgerGenerator:
             d = self.calendar.sample(rng)
             amt = self.lognormal_paise(11.0, 1.0)
             gl = rng.choice(["Provision for Expenses", "Outstanding Expenses", "Prepaid Expenses"])
-            spec = LineSpec(
-                gl, None, None, SupplyType.NON_GST, ItcCategory.NOT_APPLICABLE, amt, Decimal(0)
-            )
+
+            def legs(sign: int, gl: str = gl, amt: int = amt) -> list[LineSpec]:
+                """Signed journal legs: the expense GL and its balancing payable."""
+                return [
+                    LineSpec(
+                        gl,
+                        None,
+                        None,
+                        SupplyType.NON_GST,
+                        ItcCategory.NOT_APPLICABLE,
+                        sign * amt,
+                        Decimal(0),
+                    ),
+                    LineSpec(
+                        "Expenses Payable",
+                        None,
+                        None,
+                        SupplyType.NON_GST,
+                        ItcCategory.NOT_APPLICABLE,
+                        -sign * amt,
+                        Decimal(0),
+                    ),
+                ]
+
             opening = self.add(
                 Draft(
                     voucher_id=self.new_id(),
@@ -751,7 +784,7 @@ class LedgerGenerator:
                     series=SERIES[VoucherType.JOURNAL],
                     posting_date=d,
                     posting_time=self.business_time(),
-                    lines=[spec],
+                    lines=legs(1),
                     amount_paise=amt,
                     created_by=self.maker(),
                     narration=f"Being {gl.lower()} booked",
@@ -768,7 +801,7 @@ class LedgerGenerator:
                     series=SERIES[VoucherType.JOURNAL],
                     posting_date=rd,
                     posting_time=self.business_time(),
-                    lines=[LineSpec(**spec.__dict__)],
+                    lines=legs(-1),
                     amount_paise=-amt,
                     is_reversal=True,
                     created_by=self.maker(),
@@ -910,7 +943,9 @@ class LedgerGenerator:
             (d for d in self.drafts.values() if not d.deleted),
             key=lambda d: (d.posting_date, d.posting_time or time(0), d.voucher_id),
         )
-        vouchers = [to_voucher(d, self.company_gstin, self.company_state) for d in live]
+        vouchers = [
+            to_voucher(d, self.client_id, self.company_gstin, self.company_state) for d in live
+        ]
         live_ids = {v.voucher_id for v in vouchers}
         labels = [x for x in self.labels if x.voucher_id is None or x.voucher_id in live_ids]
         parties = {p.party_id: p for p in self.masters.parties()}
@@ -921,6 +956,8 @@ class LedgerGenerator:
             "seed": self.seed,
             "scale": self.scale,
             "period": [self.start.isoformat(), self.end.isoformat()],
+            "client_id": self.client_id,
+            "client_name": self.client.name,
             "company_gstin": self.company_gstin,
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "vouchers": len(vouchers),
@@ -935,6 +972,7 @@ class LedgerGenerator:
             ),
         }
         return SyntheticLedger(
+            client=self.client,
             company_gstin=self.company_gstin,
             company_state=self.company_state,
             vouchers=vouchers,
@@ -949,20 +987,40 @@ class LedgerGenerator:
     def run(self) -> SyntheticLedger:
         """Full pipeline: masters, activity, edge cases, anomalies, numbering."""
         self.build_masters()
+        compliance.mark_msme_vendors(self)
         self.gen_purchases()
         self.gen_recurring()
         self.gen_sales()
         self.gen_legit_edges()
         anomalies.inject_before_numbering(self)
+        compliance.apply_tds(self)
+        compliance.set_payment_modes(self)
+        ctx = self._anomaly_ctx  # type: ignore[attr-defined]
+        compliance.inject_tds(ctx)
+        compliance.inject_cash(ctx)
+        compliance.inject_msme_late(ctx)
         self.assign_approvers()
         anomalies.inject_after_approvals(self)
         self.number_vouchers()
         anomalies.inject_after_numbering(self)
+        compliance.assign_irns(self)
+        compliance.inject_missing_irn(ctx)
+        compliance.set_altered_at(self)
+        compliance.inject_backdated_alterations(ctx)
         return self.finalise()
 
 
 def generate_ledger(
-    config: AppConfig, *, seed: int = 42, scale: float = 1.0, **kwargs: Any
+    config: AppConfig,
+    client: Client | None = None,
+    *,
+    seed: int = 42,
+    scale: float = 1.0,
+    **kwargs: Any,
 ) -> SyntheticLedger:
-    """Generate a synthetic ledger. ``scale=1.0`` gives roughly 50,000+ vouchers."""
-    return LedgerGenerator(config, seed=seed, scale=scale, **kwargs).run()
+    """Generate a synthetic ledger for one client. ``scale=1.0`` gives about 50,000 vouchers."""
+    from audit_engine.synthetic.portfolio import DEMO_CLIENTS  # noqa: PLC0415
+
+    return LedgerGenerator(
+        config, client or DEMO_CLIENTS[0], seed=seed, scale=scale, **kwargs
+    ).run()

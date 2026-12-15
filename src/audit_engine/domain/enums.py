@@ -74,6 +74,16 @@ class SupplyType(StrEnum):
         }
 
 
+class PaymentMode(StrEnum):
+    """How money moved. Cash limits (s.40A(3), s.269ST) apply only to ``CASH``."""
+
+    BANK = "BANK"
+    CASH = "CASH"
+    CHEQUE = "CHEQUE"
+    UPI = "UPI"
+    OTHER = "OTHER"
+
+
 class ItcCategory(StrEnum):
     """Input tax credit treatment for an inward line."""
 
@@ -141,6 +151,7 @@ class FlagFamily(StrEnum):
     RECURRING = "RECURRING"
     GRAPH = "GRAPH"
     ML = "ML"
+    COMPLIANCE = "COMPLIANCE"
 
 
 class FlagTarget(StrEnum):

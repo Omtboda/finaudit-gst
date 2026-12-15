@@ -63,13 +63,17 @@ class Masters:
 class MasterFactory:
     """Builds realistic Indian masters with Faker (en_IN) and a seeded RNG."""
 
-    def __init__(self, rng: random.Random, faker: Faker, company_state: str) -> None:
+    def __init__(
+        self, rng: random.Random, faker: Faker, company_state: str, client_id: str
+    ) -> None:
         """Create a factory bound to one RNG so output is reproducible."""
+        self.client_id = client_id
         self.rng = rng
         self.fake = faker
         self.company_state = company_state
         self._used_pans: set[str] = set()
         self._used_accounts: set[str] = set()
+        self._used_names: set[str] = set()
         self._seq = 0
 
     def pan(self, entity_type: str = "C", name: str = "X") -> str:
@@ -134,10 +138,16 @@ class MasterFactory:
             name, guessed_type = self.company_name()
             pan_type = pan_type or guessed_type
         state = state or self.state()
+        base, n = name, 1
+        while name.lower() in self._used_names:  # ledger names are unique in an ERP
+            n += 1
+            name = f"{base} {n}"
+        self._used_names.add(name.lower())
         pan = self.pan(pan_type or "P", name)
         gstin = build_gstin(state, pan) if registered else None
         prefix = "V" if kind is PartyKind.VENDOR else "C"
         return Party(
+            client_id=self.client_id,
             party_id=self._next_id(prefix),
             name=name,
             kind=kind,

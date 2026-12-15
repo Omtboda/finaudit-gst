@@ -48,6 +48,13 @@ SHARES: dict[str, float] = {
     "APPROVAL_COLLUSION": 0.04,
     "BACKDATED_SEQUENCE": 0.03,
     "VOUCHER_GAP": 0.02,
+    "TDS_NOT_DEDUCTED": 0.03,
+    "TDS_SHORT_DEDUCTED": 0.02,
+    "CASH_PAYMENT_OVER_LIMIT": 0.03,
+    "CASH_RECEIPT_OVER_LIMIT": 0.015,
+    "MSME_LATE_PAYMENT": 0.025,
+    "EINVOICE_MISSING_IRN": 0.025,
+    "BACKDATED_ALTERATION": 0.03,
 }
 
 
@@ -172,7 +179,7 @@ def _alter_invoice_no(g: LedgerGenerator, inv_no: str) -> str:
         lambda s: s + "A",
         lambda s: s + "-1",
         lambda s: s.replace("-", "/") if "-" in s else s + "/R",
-        lambda s: s[:-1] + str((int(s[-1]) + 1) % 10) if s[-1].isdigit() else s + "1",
+        lambda s: s + " R",
         lambda s: "0" + s,
     ]
     altered = g.rng.choice(options)(inv_no)
@@ -573,6 +580,11 @@ def recurring_anomalies(c: _Ctx) -> None:
                 note=f"Jumped {round((factor - 1) * 100)}% from baseline",
             )
         series.invoice_ids = ids[:k]  # later anomalies use the untouched part
+        # An April escalation on top of a crept amount is no longer a clean legit case.
+        crept = set(ids[k:])
+        g.labels = [
+            x for x in g.labels if not (x.kind == "RENT_ESCALATION" and x.voucher_id in crept)
+        ]
 
     candidates = [
         (s, vid)
@@ -731,25 +743,25 @@ def voucher_gaps(c: _Ctx) -> None:
     for d in g.drafts.values():
         if d.link_id:
             linked[d.link_id].append(d.voucher_id)
-    series = _sales_series(g)
-    keys = list(series)
-    for _ in range(c.count("VOUCHER_GAP")):
-        items = series[g.rng.choice(keys)]
-        i = g.rng.randint(1, len(items) - 2)
-        gone, nxt = items[i], items[i + 1]
-        if {gone.voucher_id, nxt.voucher_id} & c.touched or gone.deleted:
-            continue
-        if any(
-            x.kind != "LEGIT_WEEKEND" for x in g.labels if x.voucher_id in linked[gone.voucher_id]
-        ):
+    candidates = [
+        (items[i], items[i + 1])
+        for items in _sales_series(g).values()
+        for i in range(1, len(items) - 1)
+        if not linked[items[i].voucher_id]
+    ]
+    g.rng.shuffle(candidates)
+    made = 0
+    for gone, nxt in candidates:
+        if made >= c.count("VOUCHER_GAP"):
+            break
+        if {gone.voucher_id, nxt.voucher_id} & c.touched or gone.deleted or nxt.deleted:
             continue
         gone.deleted = True
-        for vid in linked[gone.voucher_id]:
-            g.drafts[vid].deleted = True
         c.mark(gone.voucher_id, nxt.voucher_id)
         g.label(
             "VOUCHER_GAP", nxt.voucher_id, note=f"{gone.voucher_no} missing before {nxt.voucher_no}"
         )
+        made += 1
 
 
 # ---------------------------------------------------------------------- phases
